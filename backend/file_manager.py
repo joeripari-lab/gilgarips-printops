@@ -991,3 +991,83 @@ class FileManager:
             creator_dir.rmdir()
         return self.list_unprinted_stls()
 
+
+    # ==================== RENDER STUDIO (MODEL READ & RENDER SAVE) ====================
+
+    RENDERABLE_MODEL_EXTS = {".stl", ".3mf", ".obj"}
+    RENDER_IMAGE_EXTS = {".jpg", ".jpeg", ".png"}
+
+    def _unprinted_model_dir(self, creator: str, model_name: str) -> Path:
+        safe_model = self._sanitize_folder_label(model_name, "")
+        if not safe_model:
+            raise FileNotFoundError("Model name is required")
+        return self.unprinted_dir / self._sanitize_folder_label(creator, "Unsorted") / safe_model
+
+    def resolve_model_file(
+        self,
+        source: str,
+        rel_path: str,
+        slug: str = "",
+        creator: str = "",
+        model_name: str = "",
+    ) -> Path:
+        """
+        Resolves a renderable model file inside either a catalog product's stl/ folder or a
+        Not Printed library model folder. Refuses anything that escapes that folder.
+        """
+        if source == "product":
+            base = self.products_dir / slugify_item_name(slug) / "stl"
+        elif source == "unprinted":
+            base = self._unprinted_model_dir(creator, model_name)
+        else:
+            raise FileNotFoundError(f"Unknown model source: {source}")
+
+        base_resolved = base.resolve()
+        target = (base / (rel_path or "")).resolve()
+        if base_resolved not in target.parents:
+            raise FileNotFoundError("Model path is outside its folder")
+        if not target.is_file() or target.suffix.lower() not in self.RENDERABLE_MODEL_EXTS:
+            raise FileNotFoundError("Model file not found")
+        return target
+
+    def save_unprinted_renders(
+        self,
+        creator: str,
+        model_name: str,
+        files_data: List[Tuple[str, bytes]],
+    ) -> Dict[str, Any]:
+        """Saves rendered images into <root>/unprinted_stls/<Creator>/<Model>/renders/."""
+        model_dir = self._unprinted_model_dir(creator, model_name)
+        if not model_dir.is_dir():
+            raise FileNotFoundError("Model folder not found")
+        renders_dir = model_dir / "renders"
+        renders_dir.mkdir(parents=True, exist_ok=True)
+
+        saved: List[str] = []
+        for orig_name, content in files_data:
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(orig_name or "render.jpg").name)
+            if Path(safe_name).suffix.lower() not in self.RENDER_IMAGE_EXTS:
+                safe_name = f"{Path(safe_name).stem or 'render'}.jpg"
+            (renders_dir / safe_name).write_bytes(content)
+            saved.append(safe_name)
+        return {"saved": saved, "folder": str(renders_dir)}
+
+    def export_renders_to_folder(
+        self,
+        dest_root: Path,
+        files_data: List[Tuple[str, bytes]],
+    ) -> Dict[str, Any]:
+        """Writes rendered images (relative paths like '<model>/<model>-hero.jpg') under dest_root."""
+        dest_root = Path(dest_root)
+        dest_root.mkdir(parents=True, exist_ok=True)
+        written: List[str] = []
+        for rel_path, content in files_data:
+            parts = [p for p in re.split(r"[\/]+", rel_path or "") if p not in ("", ".", "..")]
+            parts = [self._sanitize_folder_label(p, "render") for p in parts] or ["render.jpg"]
+            if Path(parts[-1]).suffix.lower() not in self.RENDER_IMAGE_EXTS:
+                parts[-1] = f"{Path(parts[-1]).stem}.jpg"
+            target = dest_root.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+            written.append("/".join(parts))
+        return {"folder": str(dest_root), "written": written}

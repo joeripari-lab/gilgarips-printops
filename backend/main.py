@@ -178,6 +178,16 @@ async def serve_asset(filename: str):
     return FileResponse(asset_path)
 
 
+@app.get("/static/{filename}")
+async def serve_frontend_static(filename: str):
+    """Serves frontend JS/CSS modules (e.g. render_studio.js) from the frontend folder."""
+    safe_filename = Path(filename).name
+    static_path = FRONTEND_DIR / safe_filename
+    if static_path.suffix.lower() not in {".js", ".css"} or not static_path.is_file():
+        raise HTTPException(status_code=404, detail="Static file not found")
+    return FileResponse(static_path, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/media/products/{slug}/photos/{filename}")
 async def serve_product_photo(slug: str, filename: str):
     """
@@ -691,6 +701,76 @@ async def open_unprinted_folder(req: UnprintedActionRequest):
         return {"opened": True, "path": str(target)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/models/file")
+async def get_model_file(
+    source: str,
+    path: str,
+    slug: str = "",
+    creator: str = "",
+    model_name: str = "",
+):
+    """Streams an .stl / .3mf / .obj from a catalog product or Not Printed model folder (for Render Studio)."""
+    try:
+        target = file_manager.resolve_model_file(
+            source=source, rel_path=path, slug=slug, creator=creator, model_name=model_name
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return FileResponse(target, media_type="application/octet-stream")
+
+
+@app.post("/api/renders/unprinted")
+async def save_unprinted_renders(
+    creator: str = Form(...),
+    model_name: str = Form(...),
+    files: List[UploadFile] = File(...),
+):
+    """Saves Render Studio images into <root>/unprinted_stls/<Creator>/<Model>/renders/."""
+    files_payload: List[Tuple[str, bytes]] = []
+    for uf in files:
+        data = await uf.read()
+        if data:
+            files_payload.append((uf.filename or "render.jpg", data))
+    if not files_payload:
+        raise HTTPException(status_code=400, detail="No render images uploaded")
+    try:
+        result = file_manager.save_unprinted_renders(creator, model_name, files_payload)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {**result, "unprinted": file_manager.list_unprinted_stls()}
+
+
+@app.post("/api/renders/export")
+async def export_renders(
+    relative_paths: str = Form("[]"),
+    files: List[UploadFile] = File(...),
+):
+    """Opens a native folder picker and writes Render Studio images into the chosen folder."""
+    try:
+        rel_list = json.loads(relative_paths) if relative_paths else []
+    except Exception:
+        rel_list = []
+    files_payload: List[Tuple[str, bytes]] = []
+    for idx, uf in enumerate(files):
+        data = await uf.read()
+        if data:
+            rel = rel_list[idx] if idx < len(rel_list) and rel_list[idx] else (uf.filename or f"render_{idx + 1}.jpg")
+            files_payload.append((rel, data))
+    if not files_payload:
+        raise HTTPException(status_code=400, detail="No render images uploaded")
+
+    selected = _pick_native_folder("Choose a folder to save renders")
+    if not selected:
+        return {"selected": False}
+    result = file_manager.export_renders_to_folder(Path(selected), files_payload)
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile(result["folder"])
+    except Exception:
+        pass
+    return {"selected": True, **result}
 
 
 @app.post("/api/listings/generate")

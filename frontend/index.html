@@ -644,6 +644,14 @@
                     <input type="text" id="unprintedSearchInput" oninput="renderUnprintedStls()"
                         placeholder="Filter by model or creator..."
                         class="w-full sm:w-64 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500">
+                    <button onclick="renderFilteredUnprinted()" title="Queue every model shown below in Render Studio"
+                        class="text-xs bg-fuchsia-600/20 hover:bg-fuchsia-600/40 text-fuchsia-300 px-3 py-1.5 rounded-xl border border-fuchsia-500/40 font-semibold transition">
+                        🎨 Render Shown
+                    </button>
+                    <button onclick="openRenderStudio()" title="Open Render Studio (drop STL/3MF/ZIP files)"
+                        class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-xl border border-slate-700 transition">
+                        🎨 Render Studio
+                    </button>
                     <button onclick="openUnprintedFolder()"
                         class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-xl border border-slate-700 transition">
                         📁 Open Library Folder
@@ -2437,6 +2445,38 @@
         }
 
         // ==================== PRINT PRODUCTION QUEUE / CHECKLIST ====================
+        // ==================== RENDER STUDIO HOOKS (frontend/render_studio.js) ====================
+        function withRenderStudio(fn) {
+            if (window.RenderStudio) return fn(window.RenderStudio);
+            alert('Render Studio is still loading. Try again in a moment.');
+        }
+
+        function openRenderStudio() {
+            withRenderStudio(rs => rs.open());
+        }
+
+        function renderUnprintedModel(idx) {
+            const m = unprintedStls[idx];
+            if (!m) return;
+            withRenderStudio(rs => rs.openForUnprinted(m.creator, m.model_name, m.stl_files || []));
+        }
+
+        function renderFilteredUnprinted() {
+            const search = (document.getElementById('unprintedSearchInput')?.value || '').trim().toLowerCase();
+            const shown = (unprintedStls || []).filter(m => {
+                if (activeUnprintedCreatorFilter !== 'All' && m.creator !== activeUnprintedCreatorFilter) return false;
+                return !search || m.model_name.toLowerCase().includes(search) || m.creator.toLowerCase().includes(search);
+            });
+            if (!shown.length) { alert('No library models are shown to render.'); return; }
+            withRenderStudio(rs => rs.queueAllUnprinted(shown));
+        }
+
+        function renderCatalogItem(index) {
+            const item = catalog[index];
+            if (!item) return;
+            withRenderStudio(rs => rs.openForProduct(item.slug, item.name, item.stlFiles || []));
+        }
+
         function escapeHtml(str) {
             return String(str ?? '')
                 .replace(/&/g, '&amp;')
@@ -2873,6 +2913,11 @@
                                 📁 Open
                             </button>
                             <div class="flex items-center gap-1.5">
+                                <button onclick="renderUnprintedModel(${unprintedStls.indexOf(m)})"
+                                    title="Render 45° + hero images for this model"
+                                    class="text-[11px] bg-fuchsia-600/20 hover:bg-fuchsia-600/40 text-fuchsia-300 px-2.5 py-1 rounded-lg border border-fuchsia-500/40 font-semibold transition">
+                                    🎨
+                                </button>
                                 <button onclick="openMergeUnprintedModal('${escapeHtml(m.creator)}', '${escapeHtml(m.model_name)}')"
                                     title="Merge all files into an existing Catalog listing"
                                     class="text-[11px] bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 px-2.5 py-1 rounded-lg border border-indigo-500/40 font-semibold transition">
@@ -3178,6 +3223,7 @@
                             <button onclick="openEtsyPhotoModal('${slug}', event)" title="Pull Photos from Etsy Listing URL" class="text-amber-300 hover:text-white text-[11px] bg-amber-950/70 px-2 py-1 rounded border border-amber-800">🌐 Etsy</button>
                             <button onclick="triggerRowPhotoUpload(event, '${slug}')" title="Upload Product Photos" class="text-slate-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">📷</button>
                             <button onclick="triggerRowStlUpload(event, '${slug}')" title="Add Printed STL / 3MF / ZIP Files" class="text-amber-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">📐</button>
+                            <button onclick="renderCatalogItem(${index})" title="Render 45° + hero photos from this item's STL/3MF files" class="text-fuchsia-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">🎨</button>
                             <button onclick="openStorageFolder('${slug}', event)" title="Open Product Folder on Disk" class="text-slate-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">📁</button>
                             <button onclick="openListingModal(${index})" title="Generate AI / Template Copy Pack" class="text-indigo-300 hover:text-white text-[11px] bg-indigo-950/70 px-2 py-1 rounded border border-indigo-800">📋 Pack</button>
                             <button onclick="openSlipModal(${index})" title="Print Mayhem Insert Slip" class="text-emerald-300 hover:text-white text-[11px] bg-emerald-950/70 px-2 py-1 rounded border border-emerald-800">🖨️ Slip</button>
@@ -3961,6 +4007,7 @@
 
         window.onload = initApp;
     </script>
+    <script type="module" src="/static/render_studio.js"></script>
 </body>
 
 </html>
