@@ -26,7 +26,22 @@ def _get_writable_app_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _get_local_secrets_dir() -> Path:
+    """
+    Machine-local folder for secrets (never inside the synced Master Storage Directory
+    and never inside the git checkout): %LOCALAPPDATA%/GilgaripsPrintOps.
+    """
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+    secrets_dir = base / "GilgaripsPrintOps"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    return secrets_dir
+
+
 PROJECT_ROOT = _get_writable_app_root()
+SECRETS_FILE = _get_local_secrets_dir() / "secrets.json"
+# Settings keys that are stored in SECRETS_FILE instead of <root>/settings.json.
+SECRET_SETTING_KEYS = ("gemini_api_key",)
 BOOTSTRAP_FILE = PROJECT_ROOT / ".printops_bootstrap.json"
 DEFAULT_STORAGE_DIR = PROJECT_ROOT / "Gilgarips_Catalog"
 STAGING_GCODE_DIR = PROJECT_ROOT / ".staging_gcode"
@@ -243,7 +258,6 @@ class FileManager:
         return {
             "storage_root": str(self.storage_root),
             "auto_download_json": False,
-            "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
             "gemini_model": "gemini-2.5-flash",
             "brand_persona": (
                 "You are the lead copywriter for Gilgarips 3D Studio in St. Clair Shores, Michigan. "
@@ -264,13 +278,65 @@ class FileManager:
             "stock_boxes": [dict(b) for b in STOCK_BOXES],
         }
 
+    # ==================== MACHINE-LOCAL SECRETS ====================
+
+    @staticmethod
+    def _load_secrets() -> Dict[str, Any]:
+        try:
+            data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _write_secrets(data: Dict[str, Any]) -> None:
+        SECRETS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def _update_secrets(self, updates: Dict[str, Any]) -> None:
+        current = self._load_secrets()
+        changed = False
+        for key, value in updates.items():
+            value = (value or "").strip() if isinstance(value, str) else value
+            if value:
+                if current.get(key) != value:
+                    current[key] = value
+                    changed = True
+            elif key in current:
+                del current[key]
+                changed = True
+        if changed:
+            self._write_secrets(current)
+
+    def _effective_secrets(self) -> Dict[str, str]:
+        stored = self._load_secrets()
+        return {
+            "gemini_api_key": stored.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", ""),
+        }
+
+    def _migrate_secrets_out_of_settings_file(self, loaded: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Older versions wrote the Gemini key into <root>/settings.json (often a Google Drive folder).
+        Move any such value into the local secrets file and rewrite settings.json without it.
+        """
+        found = {k: loaded[k] for k in SECRET_SETTING_KEYS if k in loaded}
+        if not found:
+            return loaded
+        stored = self._load_secrets()
+        to_store = {k: v for k, v in found.items() if isinstance(v, str) and v.strip() and not stored.get(k)}
+        if to_store:
+            self._update_secrets(to_store)
+        cleaned = {k: v for k, v in loaded.items() if k not in SECRET_SETTING_KEYS}
+        self.settings_path.write_text(json.dumps(cleaned, indent=2), encoding="utf-8")
+        return cleaned
+
     def get_settings(self) -> Dict[str, Any]:
         defaults = self.get_default_settings()
         if not self.settings_path.exists():
             self.save_settings(defaults)
-            return defaults
+            return {**defaults, **self._effective_secrets()}
         try:
             loaded = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            loaded = self._migrate_secrets_out_of_settings_file(loaded)
             merged = {**defaults, **loaded}
             merged["storage_root"] = str(self.storage_root)
             if "slip_config" not in merged or not isinstance(merged["slip_config"], dict):
@@ -292,9 +358,10 @@ class FileManager:
                 merged["patreons"] = [dict(p) for p in DEFAULT_PATREONS]
             if not merged.get("stock_boxes"):
                 merged["stock_boxes"] = [dict(b) for b in STOCK_BOXES]
+            merged.update(self._effective_secrets())
             return merged
         except Exception:
-            return defaults
+            return {**defaults, **self._effective_secrets()}
 
     def save_settings(self, settings_data: Dict[str, Any]) -> Dict[str, Any]:
         new_root_str = settings_data.get("storage_root")
@@ -303,14 +370,21 @@ class FileManager:
             if candidate != self.storage_root:
                 self.change_storage_root(candidate)
 
+        # Secrets go to the machine-local secrets file, never to the synced settings.json.
+        secret_updates = {k: settings_data[k] for k in SECRET_SETTING_KEYS if k in settings_data}
+        if secret_updates:
+            self._update_secrets(secret_updates)
+
         current = self.get_default_settings()
         updated = {**current, **settings_data}
         updated["storage_root"] = str(self.storage_root)
+        for k in SECRET_SETTING_KEYS:
+            updated.pop(k, None)
 
         self.settings_path.write_text(
             json.dumps(updated, indent=2), encoding="utf-8"
         )
-        return updated
+        return {**updated, **self._effective_secrets()}
 
     def change_storage_root(self, new_root: Path) -> Path:
         """

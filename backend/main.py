@@ -1,12 +1,12 @@
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from backend.file_manager import FileManager, slugify_item_name
@@ -46,13 +46,53 @@ app = FastAPI(
     description="Local print-farm pricing, 3D slicer & spatial box solver, local Google Drive sync, and Gemini listing engine.",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# ==================== LOCAL SERVER LOCKDOWN ====================
+# The API listens on 127.0.0.1 and can read/write the catalog, delete files, change the
+# storage folder, and expose the Gemini key. Other websites open in the user's browser
+# can reach 127.0.0.1 too, so every request must pass two checks:
+#   1. Host header must be a loopback name (blocks DNS-rebinding attacks).
+#   2. /api/* requests must carry the per-launch session token, which is injected only
+#      into the index page served by this process. No CORS headers are sent, so
+#      cross-origin pages can neither read the token nor send the custom header.
+SESSION_TOKEN = secrets.token_urlsafe(32)
+TOKEN_HEADER = "X-PrintOps-Token"
+_ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _hostname_from_host_header(host: str) -> str:
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[: end + 1] if end != -1 else host
+    return host.split(":", 1)[0]
+
+
+@app.middleware("http")
+async def enforce_local_session(request: Request, call_next):
+    if _hostname_from_host_header(request.headers.get("host", "")) not in _ALLOWED_HOSTNAMES:
+        return JSONResponse(status_code=403, content={"detail": "Forbidden host"})
+    if request.url.path.startswith("/api/"):
+        supplied = request.headers.get(TOKEN_HEADER, "")
+        if not secrets.compare_digest(supplied, SESSION_TOKEN):
+            return JSONResponse(status_code=403, content={"detail": "Missing or invalid session token"})
+    return await call_next(request)
+
+
+def _token_bootstrap_script() -> str:
+    """Wraps window.fetch so same-origin requests automatically carry the session token."""
+    return (
+        "<script>(function(){"
+        f"var T={json.dumps(SESSION_TOKEN)},H={json.dumps(TOKEN_HEADER)};"
+        "var of=window.fetch.bind(window);"
+        "window.fetch=function(input,init){"
+        "try{var raw=(typeof input==='string')?input:(input&&input.url)?input.url:String(input);"
+        "var u=new URL(raw,location.href);"
+        "if(u.origin===location.origin){init=Object.assign({},init||{});"
+        "var h=new Headers(init.headers||((input instanceof Request)?input.headers:undefined));"
+        "h.set(H,T);init.headers=h;}}catch(e){}"
+        "return of(input,init);};"
+        "})();</script>"
+    )
 
 file_manager = FileManager()
 FRONTEND_DIR = _resolve_frontend_dir()
@@ -123,7 +163,10 @@ async def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="frontend/index.html not found")
-    return HTMLResponse(content=index_file.read_text(encoding="utf-8"))
+    html = index_file.read_text(encoding="utf-8")
+    # Inject the token wrapper before any other script runs.
+    html = html.replace("<head>", "<head>\n    " + _token_bootstrap_script(), 1)
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/assets/{filename}")
