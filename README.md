@@ -24,7 +24,9 @@
   - Generates structured JSON listing packs (`title` <= 140 chars, 13 `tags` <= 20 chars, Markdown `mayhem_description`, and 2-sentence `social_hook` for Reels/TikTok) with instant offline template fallback.
 - **Render Studio (Etsy-ready product renders)**:
   - Batch-renders `.stl`, `.3mf` (incl. Bambu Studio multi-file projects), `.obj`, or `.zip` kits into a clean 45° studio shot plus a branded hero image (title, DIGITAL DOWNLOAD badge, file info, studio logo).
-  - 3000×2250 (4:3) by default with margins that survive Etsy's 5:4 thumbnail crop; 2000×2000 square option. Adjustable angle, model color, theme and accent.
+  - 3000×2250 (4:3) by default with margins that survive Etsy's 5:4 thumbnail crop; 2000×2000 square option. Adjustable angle, model color.
+  - Category color themes for heroes (TTRPG = slate + emerald, Gothic = midnight blue, Misc = charcoal + amber), editable in Render Studio and saved to `settings.json`. Each catalog item has a Category (Auto-guessed from its title or set manually).
+  - Heroes from photos: drop a JPG/PNG/WebP, or pick an existing catalog photo or library render (🖼️ on catalog rows). Digital jobs get a DIGITAL DOWNLOAD badge with file info; physical jobs get HANDMADE 3D PRINT with the material.
   - Render from the drop zone, any Not Printed library model (🎨), or a catalog item's STL files; save into the model's `renders/` folder, the product's photos (hero becomes `01_hero.jpg` on an empty folder), or any folder you pick.
 - **Printable 4×6 Mayhem Conversion Insert Slip**:
   - 1-click printable 4×6 package insert with configurable VIP coupon code (`DIRECT15`), discount percentage, and storefront callout.

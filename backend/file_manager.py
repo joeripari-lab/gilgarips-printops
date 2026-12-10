@@ -181,6 +181,14 @@ DEFAULT_PATREONS: List[Dict[str, Any]] = [
 ]
 
 
+# Hero image color presets per catalog category (Render Studio).
+DEFAULT_HERO_THEMES: Dict[str, Dict[str, str]] = {
+    "TTRPG": {"bg_top": "#0b1220", "bg_bottom": "#1e293b", "accent": "#10b981"},
+    "Gothic": {"bg_top": "#0a0e2a", "bg_bottom": "#191970", "accent": "#5c6bc0"},
+    "Misc": {"bg_top": "#1c1917", "bg_bottom": "#292524", "accent": "#d97706"},
+}
+
+
 def slugify_item_name(name: str) -> str:
     """Converts an item title into a clean filesystem-safe slug."""
     if not name:
@@ -276,6 +284,7 @@ class FileManager:
             "channels": [dict(c) for c in DEFAULT_CHANNELS],
             "patreons": [dict(p) for p in DEFAULT_PATREONS],
             "stock_boxes": [dict(b) for b in STOCK_BOXES],
+            "hero_themes": {k: dict(v) for k, v in DEFAULT_HERO_THEMES.items()},
         }
 
     # ==================== MACHINE-LOCAL SECRETS ====================
@@ -358,6 +367,11 @@ class FileManager:
                 merged["patreons"] = [dict(p) for p in DEFAULT_PATREONS]
             if not merged.get("stock_boxes"):
                 merged["stock_boxes"] = [dict(b) for b in STOCK_BOXES]
+            saved_themes = merged.get("hero_themes") if isinstance(merged.get("hero_themes"), dict) else {}
+            merged["hero_themes"] = {
+                key: {**theme, **(saved_themes.get(key) if isinstance(saved_themes.get(key), dict) else {})}
+                for key, theme in DEFAULT_HERO_THEMES.items()
+            }
             merged.update(self._effective_secrets())
             return merged
         except Exception:
@@ -798,10 +812,22 @@ class FileManager:
                 if all_files_count == 0:
                     continue
 
+                renders_dir = model_dir / "renders"
+                renders = (
+                    sorted(
+                        f.name
+                        for f in renders_dir.iterdir()
+                        if f.is_file() and f.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                    )
+                    if renders_dir.is_dir()
+                    else []
+                )
+
                 entries.append(
                     {
                         "creator": creator_name,
                         "model_name": model_dir.name,
+                        "renders": renders,
                         "folder_path": str(model_dir),
                         "stl_files": files,
                         "stl_count": len(files),
@@ -1028,6 +1054,14 @@ class FileManager:
             raise FileNotFoundError("Model path is outside its folder")
         if not target.is_file() or target.suffix.lower() not in self.RENDERABLE_MODEL_EXTS:
             raise FileNotFoundError("Model file not found")
+        return target
+
+    def resolve_unprinted_render(self, creator: str, model_name: str, filename: str) -> Path:
+        """Path to an image in <root>/unprinted_stls/<Creator>/<Model>/renders/ (name-only, images only)."""
+        renders_dir = self._unprinted_model_dir(creator, model_name) / "renders"
+        target = renders_dir / Path(filename or "").name
+        if target.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"} or not target.is_file():
+            raise FileNotFoundError("Render image not found")
         return target
 
     def save_unprinted_renders(

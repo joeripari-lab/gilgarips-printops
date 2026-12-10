@@ -385,6 +385,19 @@
                             </div>
                         </div>
 
+                        <!-- Category (drives hero image colors) -->
+                        <div>
+                            <label class="block text-xs font-medium text-slate-400 uppercase mb-1">Category
+                                <span id="itemCategoryGuess" class="normal-case text-slate-500 font-normal"></span></label>
+                            <select id="itemCategory" onchange="calculateAll()"
+                                class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none">
+                                <option value="">Auto (from title)</option>
+                                <option value="TTRPG">TTRPG</option>
+                                <option value="Gothic">Gothic</option>
+                                <option value="Misc">Misc</option>
+                            </select>
+                        </div>
+
                         <!-- Product Photo Dropzone (Auto-saves as 01_hero.jpg, 02_detail.jpg) -->
                         <div class="border-t border-slate-800 pt-3 space-y-2">
                             <div class="flex justify-between items-center">
@@ -1718,7 +1731,8 @@
                 patreonSource: document.getElementById('patreonSource').value,
                 suppliesCost: parseFloat(document.getElementById('suppliesCost').value) || 0,
                 stockOnHand: parseInt(document.getElementById('stockOnHand').value) || 0,
-                materialType: document.getElementById('materialType').value
+                materialType: document.getElementById('materialType').value,
+                category: document.getElementById('itemCategory').value
             };
         }
 
@@ -1751,6 +1765,7 @@
             document.getElementById('suppliesCost').value = item.suppliesCost;
             document.getElementById('stockOnHand').value = item.stockOnHand || 0;
             document.getElementById('materialType').value = item.materialType || "PLA Pro / Tough PLA";
+            document.getElementById('itemCategory').value = item.category || '';
 
             renderFormPhotos(item.photos || []);
             calculateAll();
@@ -1813,7 +1828,11 @@
             // When Free Shipping = No, the customer's shippingCharged is added to totalRevenue to offset the label cost.
             // When Free Shipping = Yes, totalRevenue is just salePrice so seller absorbs the label cost.
             const shippingOutflow = ship.shippingCost;
+            // Used for per-channel profit: every sale still pays for its label.
             const totalDirectCost = directItemCost + shippingOutflow;
+            // Displayed "Direct Cost" = what the unit costs to make. The label is only part of the
+            // seller's cost when Free Shipping is on; otherwise the buyer pays for it separately.
+            const unitDirectCost = directItemCost + (freeShippingActive ? shippingOutflow : 0);
 
             const totalRevenue = item.salePrice + (freeShippingActive ? 0 : item.shippingCharged);
             const marginBase = item.salePrice > 0 ? item.salePrice : totalRevenue;
@@ -1837,7 +1856,8 @@
             return {
                 ship,
                 directItemCost,
-                directCost: totalDirectCost,
+                directCost: unitDirectCost,
+                costWithLabel: totalDirectCost,
                 totalRevenue,
                 freeShippingActive,
                 shippingOutflow,
@@ -1856,6 +1876,8 @@
         function calculateAll() {
             const inputs = getInputs();
             document.getElementById('activeItemDisplay').innerText = inputs.name;
+            const catGuess = document.getElementById('itemCategoryGuess');
+            if (catGuess) catGuess.innerText = inputs.category ? '' : `— auto: ${guessCategory(inputs.name)}`;
 
             const statusLabel = document.getElementById('freeShippingStatusLabel');
             if (statusLabel) {
@@ -1865,6 +1887,9 @@
 
             const fin = computeItemFinancials(inputs);
             document.getElementById('summaryTotalCost').innerText = `$${fin.directCost.toFixed(2)}`;
+            document.getElementById('summaryTotalCost').title = fin.freeShippingActive
+                ? `Print cost $${fin.directItemCost.toFixed(2)} + shipping label $${fin.shippingOutflow.toFixed(2)} (Free Shipping is on)`
+                : `Print cost only (filament + electricity + supplies + sourcing). Buyer pays shipping.`;
             document.getElementById('summaryMachineRate').innerText = `$${Math.max(0, fin.machineRate).toFixed(2)}/hr`;
             document.getElementById('farmYieldBadge').innerText = `Spool Yield: ~${fin.spoolYield} units/kg`;
 
@@ -2042,6 +2067,7 @@
             document.getElementById('saveBtn').innerText = 'Save Item to Catalog & Scaffold Disk';
             document.getElementById('cancelEditBtn').classList.add('hidden');
             document.getElementById('formPhotoGallery').innerHTML = '';
+            document.getElementById('itemCategory').value = '';
             const breakdownEl = document.getElementById('multiPlateBreakdown');
             if (breakdownEl) breakdownEl.classList.add('hidden');
         }
@@ -2445,6 +2471,33 @@
         }
 
         // ==================== PRINT PRODUCTION QUEUE / CHECKLIST ====================
+        // ==================== CATEGORIES (TTRPG / Gothic / Misc) ====================
+        const ITEM_CATEGORIES = ['TTRPG', 'Gothic', 'Misc'];
+        const CATEGORY_KEYWORDS = {
+            TTRPG: /\b(dice|d&d|dnd|dungeons?|ttrpg|rpg|tabletop|dcc|pathfinder|warhammer|28mm|32mm|minis?|miniatures?|deck box|card case|mtg|magic the gathering|gaming table|stagetop|game master|dungeon master|tiles?)\b/i,
+            Gothic: /\b(gothic|goth|baroque|victorian|dark academia|skulls?|filigree|filagree|sacred heart|candelabra|cathedral|haunted|wraith|angel|cameo|ornate|acanthus|corbel|gargoyle|raven|coffin|witch|cauldron|ars moriendi|macabre)\b/i,
+        };
+
+        function guessCategory(name) {
+            const text = String(name || '');
+            if (/\bgothic\b/i.test(text)) return 'Gothic'; // an explicit "Gothic" wins over game terms
+            if (CATEGORY_KEYWORDS.TTRPG.test(text)) return 'TTRPG';
+            if (CATEGORY_KEYWORDS.Gothic.test(text)) return 'Gothic';
+            return 'Misc';
+        }
+
+        function itemCategory(item) {
+            return (item && ITEM_CATEGORIES.includes(item.category)) ? item.category : guessCategory(item && item.name);
+        }
+
+        function categoryChipHtml(item) {
+            const cat = itemCategory(item);
+            const guessed = !(item && item.category);
+            const accent = (appSettings.hero_themes && appSettings.hero_themes[cat] && appSettings.hero_themes[cat].accent) || '#64748b';
+            return `<span title="${guessed ? 'Category guessed from title — set it in the item form' : 'Category'}"
+                style="color:${accent};border-color:${accent}66" class="px-1 rounded border ${guessed ? 'opacity-60 italic' : ''}">${cat}</span>`;
+        }
+
         // ==================== RENDER STUDIO HOOKS (frontend/render_studio.js) ====================
         function withRenderStudio(fn) {
             if (window.RenderStudio) return fn(window.RenderStudio);
@@ -2469,6 +2522,13 @@
             });
             if (!shown.length) { alert('No library models are shown to render.'); return; }
             withRenderStudio(rs => rs.queueAllUnprinted(shown));
+        }
+
+        function heroFromCatalogPhoto(index) {
+            const item = catalog[index];
+            if (!item) return;
+            if (!(item.photos || []).length) { alert('This item has no photos yet. Add some with the 📷 button first.'); return; }
+            withRenderStudio(rs => rs.openPhotoPickerForProduct(item.slug));
         }
 
         function renderCatalogItem(index) {
@@ -3197,6 +3257,7 @@
                                         ${isStockLow ? '<span class="text-[9px] bg-rose-950 text-rose-400 border border-rose-800 px-1 rounded">Out of Stock</span>' : ''}
                                     </div>
                                     <div class="text-[10px] text-slate-500 font-mono mt-0.5 flex items-center gap-2">
+                                        ${categoryChipHtml(item)}
                                         <span>${item.filamentGrams}g • ${item.printHours}h • ${item.patreonSource}</span>
                                         ${gcodeCount > 0 ? `<span class="text-indigo-400">🖨️ ${gcodeCount} gcode</span>` : ''}
                                         ${stlCount > 0 ? `<span class="text-amber-400">📐 ${stlCount} stl</span>` : ''}
@@ -3205,7 +3266,7 @@
                                 </div>
                             </div>
                         </td>
-                        <td class="p-3 font-mono text-slate-300 font-semibold">$${fin.directCost.toFixed(2)}</td>
+                        <td class="p-3 font-mono text-slate-300 font-semibold" title="${fin.freeShippingActive ? `Print $${fin.directItemCost.toFixed(2)} + label $${fin.shippingOutflow.toFixed(2)} (free shipping)` : 'Print cost only — buyer pays shipping'}">$${fin.directCost.toFixed(2)}${fin.freeShippingActive ? '<span class="text-[9px] text-amber-400 ml-1">+ship</span>' : ''}</td>
                         <td class="p-3 font-mono text-white">$${(Number(item.salePrice) || 0).toFixed(2)}</td>
                         <td class="p-3" onclick="event.stopPropagation()">
                             <input type="number" min="0" value="${stock}" onchange="updateInlineStock(event, ${index}, this.value)" class="w-12 bg-slate-950 border ${stock > 0 ? 'border-slate-800 text-emerald-400' : 'border-rose-900 text-rose-400'} rounded px-1.5 py-0.5 text-center font-mono">
@@ -3224,6 +3285,7 @@
                             <button onclick="triggerRowPhotoUpload(event, '${slug}')" title="Upload Product Photos" class="text-slate-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">📷</button>
                             <button onclick="triggerRowStlUpload(event, '${slug}')" title="Add Printed STL / 3MF / ZIP Files" class="text-amber-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">📐</button>
                             <button onclick="renderCatalogItem(${index})" title="Render 45° + hero photos from this item's STL/3MF files" class="text-fuchsia-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">🎨</button>
+                            <button onclick="heroFromCatalogPhoto(${index})" title="Make a hero image from one of this item's photos" class="text-fuchsia-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">🖼️</button>
                             <button onclick="openStorageFolder('${slug}', event)" title="Open Product Folder on Disk" class="text-slate-300 hover:text-white text-[11px] bg-slate-800 px-2 py-1 rounded border border-slate-700">📁</button>
                             <button onclick="openListingModal(${index})" title="Generate AI / Template Copy Pack" class="text-indigo-300 hover:text-white text-[11px] bg-indigo-950/70 px-2 py-1 rounded border border-indigo-800">📋 Pack</button>
                             <button onclick="openSlipModal(${index})" title="Print Mayhem Insert Slip" class="text-emerald-300 hover:text-white text-[11px] bg-emerald-950/70 px-2 py-1 rounded border border-emerald-800">🖨️ Slip</button>

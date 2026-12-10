@@ -7,7 +7,7 @@
 #define MyAppExeName "GilgaripsPrintOps.exe"
 
 #ifndef MyAppVersion
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "2.8.0"
 #endif
 
 [Setup]

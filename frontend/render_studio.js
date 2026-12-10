@@ -33,10 +33,8 @@ const DEFAULT_SETTINGS = {
     upAxis: 'z',
     makeRender: true,
     makeHero: true,
-    heroTheme: 'dark',
-    accent: '#10b981',
-    badgeText: 'DIGITAL DOWNLOAD',
-    filesLine: '',
+    digitalBadge: 'DIGITAL DOWNLOAD',
+    physicalBadge: 'HANDMADE 3D PRINT',
     studioName: '',
     watermark: false,
     combineLoose: false,
@@ -77,6 +75,40 @@ function studioName() {
     } catch (e) {
         return 'Gilgarips 3D Studio';
     }
+}
+
+// ------------------------------------------------------------------ categories & hero themes
+
+const CATEGORIES = ['TTRPG', 'Gothic', 'Misc'];
+// Fallbacks mirror backend DEFAULT_HERO_THEMES; the live values come from settings.json (appSettings.hero_themes).
+const FALLBACK_THEMES = {
+    TTRPG: { bg_top: '#0b1220', bg_bottom: '#1e293b', accent: '#10b981' },
+    Gothic: { bg_top: '#0a0e2a', bg_bottom: '#191970', accent: '#5c6bc0' },
+    Misc: { bg_top: '#1c1917', bg_bottom: '#292524', accent: '#d97706' },
+};
+const THEME_FIELDS = [['bg_top', 'Background top'], ['bg_bottom', 'Background bottom'], ['accent', 'Accent']];
+
+function appSettingsSafe() {
+    // eslint-disable-next-line no-undef
+    try { return (typeof appSettings !== 'undefined' && appSettings) || {}; } catch (e) { return {}; }
+}
+
+function heroTheme(category) {
+    const key = CATEGORIES.includes(category) ? category : 'Misc';
+    const saved = (appSettingsSafe().hero_themes || {})[key] || {};
+    return { ...FALLBACK_THEMES[key], ...saved };
+}
+
+function guessCat(name) {
+    // eslint-disable-next-line no-undef
+    try { if (typeof guessCategory === 'function') return guessCategory(name); } catch (e) { }
+    return 'Misc';
+}
+
+// Etsy titles are long — use the first phrase ("Gothic Dripping Picture Frame – Ornate…" → "Gothic Dripping Picture Frame").
+function shortTitle(name) {
+    const first = String(name || '').split(/\s+[–—|]\s+|\s+-\s+|:\s+|,\s+/)[0].trim();
+    return first.replace(/^3D Printed\s+/i, '').trim() || String(name || 'Model');
 }
 
 // ------------------------------------------------------------------ helpers
@@ -360,12 +392,20 @@ async function expandZip(file, depth = 0) {
     return parts;
 }
 
-function newJob(title, parts, origin) {
-    return {
+function newJob(title, parts, origin, extra = {}) {
+    const job = {
         id: ++jobSeq,
+        kind: 'model', // 'model' (3D files) | 'photo' (existing image → hero only)
         title: prettyTitle(title),
         parts,
         origin, // { kind: 'dropped' } | { kind: 'unprinted', creator, model_name } | { kind: 'product', slug }
+        category: guessCat(title),
+        productType: origin.kind === 'product' ? 'physical' : 'digital',
+        subtitle: '', // blank = automatic
+        material: '',
+        fileInfo: '',
+        image: null, // photo jobs: { url } or { file }
+        photoFit: 'contain',
         status: 'queued',
         error: '',
         renderBlob: null,
@@ -374,7 +414,15 @@ function newJob(title, parts, origin) {
         heroUrl: '',
         saved: '',
     };
+    return Object.assign(job, extra);
 }
+
+function newPhotoJob(title, image, origin, extra = {}) {
+    return newJob(title, [], origin, { kind: 'photo', image, productType: 'physical', ...extra });
+}
+
+const isRenderable = (job) => job.kind === 'photo' ? !!job.image : job.parts.length > 0;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp)$/i;
 
 async function addDroppedFiles(fileList) {
     const files = Array.from(fileList || []);
@@ -392,6 +440,8 @@ async function addDroppedFiles(fileList) {
             }
         } else if (MODEL_EXT_RE.test(f.name)) {
             loose.push(f);
+        } else if (IMAGE_EXT_RE.test(f.name) || /^image\//.test(f.type)) {
+            state.jobs.push(newPhotoJob(prettyTitle(f.name.replace(IMAGE_EXT_RE, '')), { file: f }, { kind: 'dropped' }));
         }
     }
     if (loose.length) {
@@ -784,18 +834,76 @@ function autoFilesLine(job) {
     return line;
 }
 
-function composeHero(layer, crop, W, H, job, logo) {
+function autoSubtitle(job) {
+    if (job.productType === 'digital') {
+        if (job.parts.length) return autoFilesLine(job);
+        return job.fileInfo || 'STL FILES';
+    }
+    return job.material || '';
+}
+
+function badgeText(job) {
     const s = state.settings;
-    const dark = s.heroTheme !== 'light';
-    const accent = s.accent || '#10b981';
+    return (job.productType === 'digital' ? s.digitalBadge : s.physicalBadge) || '';
+}
+
+// Real photos keep their own background, so they sit in a rounded card with a soft shadow.
+function drawPhotoCard(ctx, img, box, fit, accent, unit) {
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const inset = unit * 0.015;
+    const area = { x: box.x + inset, y: box.y + inset, w: box.w - inset * 2, h: box.h - inset * 2 };
+    let cw, ch;
+    if (fit === 'cover') { cw = area.w; ch = area.h; } else {
+        const sc = Math.min(area.w / iw, area.h / ih);
+        cw = iw * sc; ch = ih * sc;
+    }
+    const cx = area.x + (area.w - cw) / 2, cy = area.y + (area.h - ch) / 2;
+    const r = unit * 0.028;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = unit * 0.07;
+    ctx.shadowOffsetY = unit * 0.025;
+    roundRect(ctx, cx, cy, cw, ch, r);
+    ctx.fillStyle = '#000';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    roundRect(ctx, cx, cy, cw, ch, r);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if (fit === 'cover') {
+        const sc = Math.max(cw / iw, ch / ih);
+        const sw = cw / sc, sh = ch / sc;
+        ctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, cx, cy, cw, ch);
+    } else {
+        ctx.drawImage(img, cx, cy, cw, ch);
+    }
+    ctx.restore();
+
+    ctx.save();
+    roundRect(ctx, cx, cy, cw, ch, r);
+    ctx.lineWidth = Math.max(2, unit * 0.005);
+    ctx.strokeStyle = hexToRgba(accent, 0.9);
+    ctx.stroke();
+    ctx.restore();
+}
+
+// drawSubject(ctx, box, accent, unit) paints the model render or the photo card into the right-hand area.
+function composeHero(drawSubject, W, H, job, logo) {
+    const theme = heroTheme(job.category);
+    const accent = theme.accent;
+    const dark = true;
     const c = document.createElement('canvas');
     c.width = W;
     c.height = H;
     const ctx = c.getContext('2d');
 
     const bg = ctx.createLinearGradient(0, 0, W, H);
-    if (dark) { bg.addColorStop(0, '#0b1220'); bg.addColorStop(1, '#1e293b'); }
-    else { bg.addColorStop(0, '#ffffff'); bg.addColorStop(1, '#e2e8f0'); }
+    bg.addColorStop(0, theme.bg_top);
+    bg.addColorStop(1, theme.bg_bottom);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
@@ -815,7 +923,7 @@ function composeHero(layer, crop, W, H, job, logo) {
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, W, H);
 
-    drawFitted(ctx, layer, crop, modelBox);
+    drawSubject(ctx, modelBox, accent, Math.min(W, H));
 
     const textColor = dark ? '#f8fafc' : '#0f172a';
     const mutedColor = dark ? 'rgba(226, 232, 240, 0.72)' : 'rgba(51, 65, 85, 0.85)';
@@ -825,7 +933,7 @@ function composeHero(layer, crop, W, H, job, logo) {
     let y = textBox.y + (landscape ? textBox.h * 0.08 : 0);
 
     // badge
-    const badge = (s.badgeText || '').trim().toUpperCase();
+    const badge = badgeText(job).trim().toUpperCase();
     if (badge) {
         const bSize = Math.round(unit * 0.034);
         ctx.font = `800 ${bSize}px ${FONT}`;
@@ -863,8 +971,8 @@ function composeHero(layer, crop, W, H, job, logo) {
     ctx.fill();
     y += unit * 0.045;
 
-    // files line
-    const filesLine = ((s.filesLine || '').trim() || autoFilesLine(job)).toUpperCase();
+    // subtitle (files for digital, material for physical)
+    const filesLine = ((job.subtitle || '').trim() || autoSubtitle(job)).toUpperCase();
     const fSize = Math.round(unit * 0.036);
     ctx.font = `700 ${fSize}px ${FONT}`;
     ctx.fillStyle = mutedColor;
@@ -898,16 +1006,36 @@ const toJpeg = (canvas) => new Promise((resolve, reject) => {
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not encode JPEG'))), 'image/jpeg', 0.92);
 });
 
+function loadJobImage(job) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        const src = job.image.file ? URL.createObjectURL(job.image.file) : job.image.url;
+        img.onload = () => { if (job.image.file) URL.revokeObjectURL(src); resolve(img); };
+        img.onerror = () => reject(new Error('Could not load the image'));
+        img.src = src;
+    });
+}
+
 async function renderJob(job) {
     const preset = SIZE_PRESETS[state.settings.size] || SIZE_PRESETS['3000x2250'];
     const { w: W, h: H } = preset;
-    const layer = await renderModelLayer(job, W, H);
-    const crop = alphaBounds(layer);
 
     if (job.renderUrl) URL.revokeObjectURL(job.renderUrl);
     if (job.heroUrl) URL.revokeObjectURL(job.heroUrl);
     job.renderBlob = job.heroBlob = null;
     job.renderUrl = job.heroUrl = '';
+
+    if (job.kind === 'photo') {
+        const img = await loadJobImage(job);
+        const logo = await loadLogo();
+        const draw = (ctx, box, accent, unit) => drawPhotoCard(ctx, img, box, job.photoFit, accent, unit);
+        job.heroBlob = await toJpeg(composeHero(draw, W, H, job, logo));
+        job.heroUrl = URL.createObjectURL(job.heroBlob);
+        return;
+    }
+
+    const layer = await renderModelLayer(job, W, H);
+    const crop = alphaBounds(layer);
 
     if (state.settings.makeRender) {
         job.renderBlob = await toJpeg(composeRender(layer, crop, W, H));
@@ -915,7 +1043,7 @@ async function renderJob(job) {
     }
     if (state.settings.makeHero) {
         const logo = await loadLogo();
-        job.heroBlob = await toJpeg(composeHero(layer, crop, W, H, job, logo));
+        job.heroBlob = await toJpeg(composeHero((ctx, box) => drawFitted(ctx, layer, crop, box), W, H, job, logo));
         job.heroUrl = URL.createObjectURL(job.heroBlob);
     }
 }
@@ -923,18 +1051,21 @@ async function renderJob(job) {
 async function renderAll(onlyIds = null) {
     if (state.running) return;
     const s = state.settings;
-    if (!s.makeRender && !s.makeHero) {
+    const todo = state.jobs.filter((j) => (onlyIds ? onlyIds.includes(j.id) : j.status !== 'done') && isRenderable(j));
+    if (!todo.length) return;
+    const hasModels = todo.some((j) => j.kind === 'model');
+    if (hasModels && !s.makeRender && !s.makeHero) {
         alert('Turn on at least one output (45° render or hero image).');
         return;
     }
-    const todo = state.jobs.filter((j) => (onlyIds ? onlyIds.includes(j.id) : j.status !== 'done') && j.parts.length);
-    if (!todo.length) return;
 
     state.running = true;
     updateFooter();
     try {
-        setProgress('Loading 3D engine…');
-        await loadThree();
+        if (hasModels) {
+            setProgress('Loading 3D engine…');
+            await loadThree();
+        }
     } catch (e) {
         state.running = false;
         setProgress('');
@@ -974,7 +1105,7 @@ async function renderAll(onlyIds = null) {
 function outputFiles(job) {
     const slug = slugify(job.title);
     const files = [];
-    if (job.heroBlob) files.push({ name: `${slug}-hero.jpg`, blob: job.heroBlob, role: 'hero' });
+    if (job.heroBlob) files.push({ name: `${slug}-${job.category.toLowerCase()}-hero.jpg`, blob: job.heroBlob, role: 'hero' });
     if (job.renderBlob) files.push({ name: `${slug}-render-45.jpg`, blob: job.renderBlob, role: 'render' });
     return { slug, files };
 }
@@ -1098,19 +1229,21 @@ function ensureModal() {
 
             <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
               <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Hero Image</div>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="block"><span class="text-slate-400">Theme</span>
-                  <select id="rsTheme" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white">
-                    <option value="dark" ${s.heroTheme !== 'light' ? 'selected' : ''}>Dark</option>
-                    <option value="light" ${s.heroTheme === 'light' ? 'selected' : ''}>Light</option>
-                  </select></label>
-                <label class="block"><span class="text-slate-400">Accent</span>
-                  <input id="rsAccent" type="color" value="${s.accent}" class="mt-1 w-full h-[30px] bg-slate-900 border border-slate-700 rounded-lg cursor-pointer"></label>
+              <div class="space-y-1.5">
+                <div class="text-slate-400">Category colors <span class="text-slate-500">(saved to settings.json)</span></div>
+                <div class="grid grid-cols-[auto_1fr_1fr_1fr] gap-x-2 gap-y-1.5 items-center">
+                  <span></span><span class="text-[10px] text-slate-500">BG top</span><span class="text-[10px] text-slate-500">BG bottom</span><span class="text-[10px] text-slate-500">Accent</span>
+                  ${CATEGORIES.map((cat) => `<span class="text-slate-200 font-semibold">${cat}</span>` + THEME_FIELDS.map(([f, label]) =>
+                      `<input type="color" data-theme-cat="${cat}" data-theme-field="${f}" title="${cat} — ${label}" value="${heroTheme(cat)[f]}" class="w-full h-7 bg-slate-900 border border-slate-700 rounded cursor-pointer">`).join('')).join('')}
+                </div>
+                <div id="rsThemeSaved" class="text-[10px] text-slate-500 h-3"></div>
               </div>
-              <label class="block"><span class="text-slate-400">Badge text</span>
-                <input id="rsBadge" type="text" value="${esc(s.badgeText)}" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"></label>
-              <label class="block"><span class="text-slate-400">Files line <span class="text-slate-500">(blank = auto, e.g. "STL FILES • 5 PARTS")</span></span>
-                <input id="rsFilesLine" type="text" value="${esc(s.filesLine)}" placeholder="Auto" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"></label>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="block"><span class="text-slate-400">Digital badge</span>
+                  <input id="rsDigitalBadge" type="text" value="${esc(s.digitalBadge)}" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"></label>
+                <label class="block"><span class="text-slate-400">Physical badge</span>
+                  <input id="rsPhysicalBadge" type="text" value="${esc(s.physicalBadge)}" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"></label>
+              </div>
               <label class="block"><span class="text-slate-400">Studio name <span class="text-slate-500">(blank = slip config)</span></span>
                 <input id="rsStudio" type="text" value="${esc(s.studioName)}" placeholder="${esc(studioName())}" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"></label>
             </div>
@@ -1118,11 +1251,22 @@ function ensureModal() {
 
           <div class="lg:col-span-8 space-y-3">
             <label id="rsDrop" class="block border-2 border-dashed border-slate-700 hover:border-emerald-500 rounded-xl p-5 text-center cursor-pointer transition bg-slate-950/50">
-              <input id="rsFileInput" type="file" multiple accept=".stl,.3mf,.obj,.zip" class="hidden">
+              <input id="rsFileInput" type="file" multiple accept=".stl,.3mf,.obj,.zip,.jpg,.jpeg,.png,.webp" class="hidden">
               <div class="text-2xl">📦</div>
-              <div class="text-sm font-semibold text-slate-200 mt-1">Drop STL / 3MF / OBJ files or ZIPs here</div>
+              <div class="text-sm font-semibold text-slate-200 mt-1">Drop STL / 3MF / OBJ / ZIP files — or photos (JPG / PNG / WebP) for a hero</div>
               <div class="text-[11px] text-slate-500 mt-0.5">Each ZIP becomes one model (parts laid out together). Use 🎨 on library models or catalog rows to render files already on disk.</div>
             </label>
+            <div class="flex items-center gap-2">
+              <button id="rsPickPhoto" class="text-xs bg-fuchsia-600/20 hover:bg-fuchsia-600/40 text-fuchsia-300 px-3 py-1.5 rounded-xl border border-fuchsia-500/40 font-semibold">🖼️ Hero from an existing photo…</button>
+              <span class="text-[11px] text-slate-500">Catalog product photos or library renders</span>
+            </div>
+            <div id="rsPicker" class="hidden bg-slate-950/80 border border-fuchsia-500/30 rounded-xl p-3 space-y-2">
+              <div class="flex items-center gap-2">
+                <input id="rsPickerSearch" type="text" placeholder="Filter by name…" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+                <button id="rsPickerClose" class="text-xs text-slate-400 hover:text-white px-2">Done</button>
+              </div>
+              <div id="rsPickerList" class="max-h-80 overflow-y-auto space-y-3 pr-1"></div>
+            </div>
             <div class="flex items-center justify-between text-xs">
               <span id="rsCount" class="text-slate-400 font-mono"></span>
               <button id="rsClear" class="text-slate-400 hover:text-rose-300">Clear list</button>
@@ -1166,10 +1310,23 @@ function wireModal() {
     bind('rsMakeHero', 'makeHero');
     bind('rsWatermark', 'watermark');
     bind('rsCombine', 'combineLoose');
-    bind('rsTheme', 'heroTheme');
-    bind('rsAccent', 'accent', (v) => v, 'input');
-    bind('rsBadge', 'badgeText', (v) => v, 'input');
-    bind('rsFilesLine', 'filesLine', (v) => v, 'input');
+    bind('rsDigitalBadge', 'digitalBadge', (v) => v, 'input');
+    bind('rsPhysicalBadge', 'physicalBadge', (v) => v, 'input');
+    document.querySelectorAll('#renderStudioModal [data-theme-cat]').forEach((el) => {
+        el.addEventListener('change', () => saveThemeColor(el.dataset.themeCat, el.dataset.themeField, el.value));
+    });
+    $('rsPickPhoto').addEventListener('click', () => {
+        $('rsPicker').classList.toggle('hidden');
+        renderPicker();
+    });
+    $('rsPickerClose').addEventListener('click', () => $('rsPicker').classList.add('hidden'));
+    $('rsPickerSearch').addEventListener('input', () => renderPicker());
+    $('rsPickerList').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-pick]');
+        if (!btn) return;
+        addPickedPhoto(JSON.parse(btn.dataset.pick));
+        btn.classList.add('ring-2', 'ring-fuchsia-400');
+    });
     bind('rsStudio', 'studioName', (v) => v, 'input');
     document.querySelectorAll('#renderStudioModal .rs-swatch').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1208,14 +1365,23 @@ function wireModal() {
     $('rsExport').addEventListener('click', exportAllToFolder);
     $('rsSaveSources').addEventListener('click', saveAllToSources);
 
-    $('rsJobs').addEventListener('input', (e) => {
-        const id = Number(e.target.dataset.titleFor);
+    const onJobField = (e) => {
+        const el = e.target;
+        const id = Number(el.dataset.jobId);
+        const field = el.dataset.field;
         const job = state.jobs.find((j) => j.id === id);
-        if (job) {
-            job.title = e.target.value;
-            if (job.status === 'done') { job.status = 'stale'; updateJobBadge(job); updateFooter(); }
+        if (!job || !field) return;
+        job[field] = el.value;
+        if (job.status === 'done') { job.status = 'stale'; updateJobBadge(job); updateFooter(); }
+        if (field === 'productType' || field === 'category') {
+            const sub = document.querySelector(`[data-job-id="${id}"][data-field="subtitle"]`);
+            if (sub) sub.placeholder = `Auto: ${autoSubtitle(job) || '(none)'}`;
+            const card = document.querySelector(`[data-card-for="${id}"]`);
+            if (card) card.style.borderLeftColor = heroTheme(job.category).accent;
         }
-    });
+    };
+    $('rsJobs').addEventListener('input', onJobField);
+    $('rsJobs').addEventListener('change', onJobField);
     $('rsJobs').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-action]');
         if (!btn) return;
@@ -1284,7 +1450,7 @@ function renderJobList() {
     const list = document.getElementById('rsJobs');
     if (!list) return;
     const count = document.getElementById('rsCount');
-    if (count) count.textContent = state.jobs.length ? `${state.jobs.length} model${state.jobs.length === 1 ? '' : 's'} queued` : '';
+    if (count) count.textContent = state.jobs.length ? `${state.jobs.length} job${state.jobs.length === 1 ? '' : 's'} queued` : '';
     if (!state.jobs.length) {
         list.innerHTML = `<div class="col-span-full py-8 text-center text-xs text-slate-500 bg-slate-950/40 rounded-xl border border-slate-800/60">No models yet — drop files above.</div>`;
         updateFooter();
@@ -1293,20 +1459,29 @@ function renderJobList() {
     list.innerHTML = state.jobs.map((job) => {
         const previews = [job.heroUrl, job.renderUrl].filter(Boolean)
             .map((u) => `<a href="${u}" target="_blank" class="block flex-1"><img src="${u}" class="w-full aspect-[4/3] object-contain rounded-lg border border-slate-700 bg-slate-950"></a>`).join('');
-        const partsText = job.parts.length === 1 ? esc(job.parts[0].name) : `${job.parts.length} parts`;
+        const partsText = job.kind === 'photo' ? '🖼️ Photo hero'
+            : (job.parts.length === 1 ? esc(job.parts[0].name) : `${job.parts.length} parts`);
+        const sel = 'bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-[11px] text-white';
+        const opt = (v, cur, label = v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${label}</option>`;
         return `
-        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
+        <div data-card-for="${job.id}" class="bg-slate-950/80 border border-slate-800 border-l-4 rounded-xl p-3 space-y-2" style="border-left-color:${heroTheme(job.category).accent}">
           <div class="flex items-center justify-between gap-2">
             <span class="text-[10px] text-slate-500 truncate">${originLabel(job)}</span>
             ${badgeHtml(job)}
           </div>
-          <input data-title-for="${job.id}" value="${esc(job.title)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-sm font-semibold text-white" title="Title shown on the hero image">
+          <input data-job-id="${job.id}" data-field="title" value="${esc(job.title)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-sm font-semibold text-white" title="Title shown on the hero image">
+          <div class="grid ${job.kind === 'photo' ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5">
+            <select data-job-id="${job.id}" data-field="category" class="${sel}" title="Category (hero colors)">${CATEGORIES.map((c) => opt(c, job.category)).join('')}</select>
+            <select data-job-id="${job.id}" data-field="productType" class="${sel}" title="Badge">${opt('digital', job.productType, 'Digital')}${opt('physical', job.productType, 'Physical')}</select>
+            ${job.kind === 'photo' ? `<select data-job-id="${job.id}" data-field="photoFit" class="${sel}" title="Photo framing">${opt('contain', job.photoFit, 'Whole photo')}${opt('cover', job.photoFit, 'Fill card')}</select>` : ''}
+          </div>
+          <input data-job-id="${job.id}" data-field="subtitle" value="${esc(job.subtitle)}" placeholder="Auto: ${esc(autoSubtitle(job) || '(none)')}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white" title="Line under the title (blank = automatic)">
           <div class="text-[10px] text-slate-500 font-mono truncate" title="${esc(job.parts.map((p) => p.name).join(', '))}">${partsText}</div>
           ${previews ? `<div class="flex gap-2">${previews}</div>` : ''}
           ${job.error ? `<div class="text-[11px] text-rose-300">${esc(job.error)}</div>` : ''}
           ${job.saved ? `<div class="text-[11px] text-emerald-300">✓ ${esc(job.saved)}</div>` : ''}
           <div class="flex justify-end gap-1.5">
-            <button data-action="rerender" data-id="${job.id}" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 px-2 py-0.5 rounded border border-slate-700" ${state.running || !job.parts.length ? 'disabled' : ''}>↻ Render</button>
+            <button data-action="rerender" data-id="${job.id}" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 px-2 py-0.5 rounded border border-slate-700" ${state.running || !isRenderable(job) ? 'disabled' : ''}>↻ Render</button>
             <button data-action="remove" data-id="${job.id}" class="text-[11px] text-rose-400 hover:text-rose-300 bg-rose-950/40 px-2 py-0.5 rounded border border-rose-900/50">✕</button>
           </div>
         </div>`;
@@ -1318,7 +1493,7 @@ function updateFooter() {
     const $ = (id) => document.getElementById(id);
     if (!$('rsRender')) return;
     const done = state.jobs.filter((j) => j.status === 'done');
-    const pending = state.jobs.filter((j) => j.status !== 'done' && j.parts.length);
+    const pending = state.jobs.filter((j) => j.status !== 'done' && isRenderable(j));
     $('rsRender').disabled = state.running || !pending.length;
     $('rsRender').textContent = state.running ? 'Rendering…' : (pending.length ? `▶ Render ${pending.length}` : '▶ Render All');
     $('rsExport').disabled = state.running || !done.length;
@@ -1334,6 +1509,119 @@ function open() {
 
 function close() {
     document.getElementById('renderStudioModal')?.classList.add('hidden');
+}
+
+// ------------------------------------------------------------------ category colors & photo picker
+
+let themeSaveTimer = null;
+function saveThemeColor(cat, field, value) {
+    const settings = appSettingsSafe();
+    settings.hero_themes = settings.hero_themes || {};
+    settings.hero_themes[cat] = { ...heroTheme(cat), [field]: value };
+    markStale();
+    renderJobList();
+    // eslint-disable-next-line no-undef
+    try { renderCatalog(); } catch (e) { /* catalog chips use the accent */ }
+    clearTimeout(themeSaveTimer);
+    themeSaveTimer = setTimeout(async () => {
+        const note = document.getElementById('rsThemeSaved');
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(settings),
+            });
+            if (!res.ok) throw new Error(res.statusText);
+            if (note) note.textContent = '✓ Colors saved';
+        } catch (e) {
+            if (note) note.textContent = 'Could not save colors: ' + e.message;
+        }
+    }, 400);
+}
+
+function catalogList() {
+    // eslint-disable-next-line no-undef
+    try { return (typeof catalog !== 'undefined' && catalog) || []; } catch (e) { return []; }
+}
+
+function libraryList() {
+    // eslint-disable-next-line no-undef
+    try { return (typeof unprintedStls !== 'undefined' && unprintedStls) || []; } catch (e) { return []; }
+}
+
+function libraryRenderUrl(m, name) {
+    return `/media/unprinted/${encodeURIComponent(m.creator)}/${encodeURIComponent(m.model_name)}/renders/${encodeURIComponent(name)}`;
+}
+
+function productJobExtras(item) {
+    // eslint-disable-next-line no-undef
+    const cat = (typeof itemCategory === 'function') ? itemCategory(item) : guessCat(item.name);
+    return { category: cat, material: item.materialType || '', productType: 'physical' };
+}
+
+let pickerSlug = null;
+function renderPicker() {
+    const list = document.getElementById('rsPickerList');
+    if (!list) return;
+    const q = (document.getElementById('rsPickerSearch')?.value || '').trim().toLowerCase();
+    const groups = [];
+    for (const item of catalogList()) {
+        if (!(item.photos || []).length) continue;
+        if (pickerSlug && item.slug !== pickerSlug) continue;
+        if (q && !item.name.toLowerCase().includes(q)) continue;
+        groups.push({
+            label: `🏷️ ${item.name}`,
+            photos: item.photos.map((url) => ({ url, pick: { source: 'product', slug: item.slug, url } })),
+        });
+    }
+    for (const m of libraryList()) {
+        if (!(m.renders || []).length || pickerSlug) continue;
+        if (q && !`${m.creator} ${m.model_name}`.toLowerCase().includes(q)) continue;
+        groups.push({
+            label: `📐 ${m.creator} / ${m.model_name}`,
+            photos: m.renders.map((name) => ({ url: libraryRenderUrl(m, name), pick: { source: 'unprinted', creator: m.creator, model_name: m.model_name, url: libraryRenderUrl(m, name) } })),
+        });
+    }
+    const showAll = pickerSlug ? `<button id="rsPickerAll" class="text-[11px] text-fuchsia-300 hover:text-white underline">Show photos from all items</button>` : '';
+    if (!groups.length) {
+        list.innerHTML = '<div class="text-xs text-slate-500 py-4 text-center">No photos found. Add product photos (📷) or render library models first.</div>' + showAll;
+    } else {
+        list.innerHTML = groups.map((g) => `
+        <div>
+          <div class="text-[11px] text-slate-300 font-semibold truncate mb-1" title="${esc(g.label)}">${esc(g.label)}</div>
+          <div class="flex flex-wrap gap-1.5">
+            ${g.photos.map((ph) => `<button data-pick="${esc(JSON.stringify(ph.pick))}" title="Use this photo" class="w-20 h-16 rounded-lg overflow-hidden border border-slate-700 hover:border-fuchsia-400 bg-slate-900">
+                <img loading="lazy" src="${esc(ph.url)}" class="w-full h-full object-cover"></button>`).join('')}
+          </div>
+        </div>`).join('') + showAll;
+    }
+    document.getElementById('rsPickerAll')?.addEventListener('click', () => { pickerSlug = null; renderPicker(); });
+}
+
+function addPickedPhoto(pick) {
+    if (pick.source === 'product') {
+        const item = catalogList().find((i) => i.slug === pick.slug) || { name: pick.slug };
+        const job = newPhotoJob(item.name, { url: pick.url }, { kind: 'product', slug: pick.slug }, productJobExtras(item));
+        job.title = shortTitle(item.name);
+        state.jobs.push(job);
+    } else {
+        const m = libraryList().find((x) => x.creator === pick.creator && x.model_name === pick.model_name) || {};
+        const NBSP = String.fromCharCode(160);
+        const job = newPhotoJob(pick.model_name, { url: pick.url }, { kind: 'unprinted', creator: pick.creator, model_name: pick.model_name }, {
+            productType: 'digital',
+            fileInfo: m.stl_count > 1 ? `STL FILES •${NBSP}${m.stl_count}${NBSP}PARTS` : 'STL FILE',
+        });
+        state.jobs.push(job);
+    }
+    renderJobList();
+    setProgress('Photo added — click Render to build the hero');
+}
+
+function openPhotoPickerForProduct(slug) {
+    open();
+    pickerSlug = slug || null;
+    document.getElementById('rsPicker').classList.remove('hidden');
+    renderPicker();
 }
 
 function openForUnprinted(creator, modelName, relFiles) {
@@ -1352,12 +1640,19 @@ function openForProduct(slug, name, relFiles) {
     const files = (relFiles || []).filter((f) => MODEL_EXT_RE.test(f));
     open();
     if (!files.length) {
-        alert('This catalog item has no STL / 3MF / OBJ files yet. Add some with the 📐 button first.');
+        const item = catalogList().find((i) => i.slug === slug);
+        if (item && (item.photos || []).length) {
+            openPhotoPickerForProduct(slug);
+            setProgress('No STL files on this item — pick one of its photos for the hero');
+        } else {
+            alert('This catalog item has no STL / 3MF / OBJ files or photos yet. Add some with the 📐 or 📷 buttons first.');
+        }
         return;
     }
     const params = { source: 'product', slug };
-    const job = newJob(name || slug, files.map((f) => remotePart(params, f)), { kind: 'product', slug });
-    job.title = name || job.title;
+    const item = catalogList().find((i) => i.slug === slug) || { name };
+    const job = newJob(name || slug, files.map((f) => remotePart(params, f)), { kind: 'product', slug }, productJobExtras(item));
+    job.title = shortTitle(name || job.title);
     state.jobs.push(job);
     renderJobList();
 }
@@ -1376,4 +1671,4 @@ function queueAllUnprinted(models) {
     setProgress(`Queued ${added} library model${added === 1 ? '' : 's'}`);
 }
 
-window.RenderStudio = { open, close, openForUnprinted, openForProduct, queueAllUnprinted, renderAll, _state: state };
+window.RenderStudio = { open, close, openForUnprinted, openForProduct, openPhotoPickerForProduct, queueAllUnprinted, renderAll, _state: state };

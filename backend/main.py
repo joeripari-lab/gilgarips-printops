@@ -202,6 +202,16 @@ async def serve_product_photo(slug: str, filename: str):
     return FileResponse(photo_path)
 
 
+@app.get("/media/unprinted/{creator}/{model_name}/renders/{filename}")
+async def serve_unprinted_render(creator: str, model_name: str, filename: str):
+    """Serves Render Studio images saved in a Not Printed library model's renders/ folder."""
+    try:
+        path = file_manager.resolve_unprinted_render(creator, model_name, filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return FileResponse(path)
+
+
 @app.get("/api/state")
 async def get_full_state():
     """Returns catalog_state.json and settings.json in a single initialization payload."""
